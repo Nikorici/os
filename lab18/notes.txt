@@ -1,0 +1,16 @@
+Lab 18 - Build a User-Level Thread Switch (xv6)
+Daniel Nicorici, FAF-243. Full report with outputs: Lab18_DanielNicorici_FAF-243.pdf
+
+thread_switch saves exactly the callee-saved registers of the running thread into its
+struct context (a0 = &old->ctx): ra, sp and s0..s11, 14 registers of 8 bytes at offsets
+0..104. Then it loads the same 14 registers from the next thread's context (a1 =
+&new->ctx) and executes ret. The caller-saved registers (a0..a7, t0..t6) are not saved:
+the C compiler already assumes they are destroyed by any function call.
+
+ra makes execution continue in the other thread because ret is simply "jump to the
+address in ra". After the loads, ra holds the next thread's saved return address, so ret
+does not go back to the caller in the old thread but into the new one: for a thread that
+already ran, back into its own thread_schedule right after its jal thread_switch (address
+0x9e); for a new thread, to the start of its function (thread_a at 0x11c), because
+thread_create put that address in ctx.ra. sp is loaded together with ra, so the new
+thread continues on its own stack.
