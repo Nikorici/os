@@ -1,0 +1,181 @@
+\documentclass[11pt,a4paper]{article}
+\input{../template/utm-lab}
+
+\newcommand{\labnumber}{17}
+\newcommand{\labtitle}{Threads Share Memory, and Race}
+\newcommand{\studentname}{Daniel Nicorici}
+\newcommand{\studentgroup}{FAF-243}
+
+\begin{document}
+
+\utmtitlepage
+\tableofcontents
+\newpage
+
+\plainsection{Purpose of the work}
+
+Threads of one process share the same memory, which is both their power and their danger. The
+purpose of this lab is to see both: two threads that see the same variable at once, and the
+updates that are lost when they both change it without protection.
+
+The work was done on my Arch Linux laptop with gcc 16.2.1 and 16 logical CPUs, in the folder
+\code{\textasciitilde/os-lab17}. The program was compiled with \code{-pthread} and without
+optimisation.
+
+\section{Part 1. Shared and racing}
+
+Two threads each add one to the same counter, a million times, with no lock.
+
+\begin{lstlisting}[style=ccode,caption={fire.c}]
+#include <stdio.h>
+#include <pthread.h>
+
+#define N 1000000
+
+long counter = 0;
+
+void *work(void *arg) {
+    long id = (long)arg;
+    printf("thread %ld sees counter = %ld\n", id, counter);
+    for (int i = 0; i < N; i++)
+        counter++;
+    return NULL;
+}
+
+int main(void) {
+    pthread_t a, b;
+    pthread_create(&a, NULL, work, (void *)1);
+    pthread_create(&b, NULL, work, (void *)2);
+    pthread_join(a, NULL);
+    pthread_join(b, NULL);
+    printf("expected: %d\n", 2 * N);
+    printf("counter: %ld    (lost updates: the race)\n", counter);
+    return 0;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Three runs of fire}]
+$ gcc -Wall -Wextra -pthread -o fire fire.c
+$ ./fire
+thread 1 sees counter = 0
+thread 2 sees counter = 0
+expected: 2000000
+counter: 1056425    (lost updates: the race)
+$ ./fire
+thread 2 sees counter = 0
+thread 1 sees counter = 0
+expected: 2000000
+counter: 974370    (lost updates: the race)
+$ ./fire
+thread 1 sees counter = 0
+thread 2 sees counter = 0
+expected: 2000000
+counter: 1017242    (lost updates: the race)
+\end{lstlisting}
+
+On a laptop with 16 CPUs both threads often start at the same moment and both see 0. Running
+the program in a loop, the first run in which a thread started late was run 16:
+
+\begin{lstlisting}[caption={Run 16: thread 2 starts after thread 1 has already counted}]
+$ ./fire
+thread 1 sees counter = 0
+thread 2 sees counter = 18252
+expected: 2000000
+counter: 1060185    (lost updates: the race)
+\end{lstlisting}
+
+Over 100 more runs, one thread started with a non-zero counter in 21 of them.
+
+\textbf{Observations:}
+\begin{enumerate}
+  \item \textbf{What the non-zero start proves.} When thread 2 began, it read 18\,252: the
+  additions that thread 1 had already made to its \code{counter}. The two threads do not have
+  copies of the variable; they have one memory, and a write by one thread is seen immediately
+  by the other, with no copying and no message between them.
+  \item \textbf{Why the result is less than 2\,000\,000 and different each run.}
+  \code{counter++} is three steps: load the value from memory into a register, add 1 in the
+  register, store the register back. If both threads load the same value, for example 500, each
+  stores 501, and one of the two additions is lost. How many times this happens depends on how
+  the scheduler and the CPU cores interleave the two threads, which is different in every run:
+  my results went from 974\,370 to 1\,119\,823 instead of 2\,000\,000.
+\end{enumerate}
+
+\section{Part 2. Make it worse, then think}
+
+Two more threads were added, so four threads run \code{work} and the expected value is
+4\,000\,000. This version was saved as \code{fire4.c}:
+
+\begin{lstlisting}[style=ccode,firstnumber=17,caption={main() of fire4.c, with four threads}]
+int main(void) {
+    pthread_t a, b, c, d;
+    pthread_create(&a, NULL, work, (void *)1);
+    pthread_create(&b, NULL, work, (void *)2);
+    pthread_create(&c, NULL, work, (void *)3);
+    pthread_create(&d, NULL, work, (void *)4);
+    pthread_join(a, NULL);
+    pthread_join(b, NULL);
+    pthread_join(c, NULL);
+    pthread_join(d, NULL);
+    printf("expected: %d\n", 4 * N);
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Three runs with four threads}]
+$ gcc -Wall -Wextra -pthread -o fire4 fire4.c
+$ ./fire4
+thread 1 sees counter = 0
+thread 3 sees counter = 0
+thread 2 sees counter = 0
+thread 4 sees counter = 10585
+expected: 4000000
+counter: 994441    (lost updates: the race)
+$ ./fire4
+thread 1 sees counter = 0
+thread 2 sees counter = 1365
+thread 3 sees counter = 22149
+thread 4 sees counter = 26290
+expected: 4000000
+counter: 1033922    (lost updates: the race)
+$ ./fire4
+thread 1 sees counter = 0
+thread 3 sees counter = 2349
+thread 2 sees counter = 0
+thread 4 sees counter = 16442
+expected: 4000000
+counter: 1011025    (lost updates: the race)
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Twenty runs of each version, summarised}]
+$ for p in fire fire4; do for i in $(seq 1 20); do ./$p | tail -1 | awk '{print $2}'; done | awk -v p=$p '{s+=$1; if(NR==1||$1<mn)mn=$1; if($1>mx)mx=$1} END{printf "%s: 20 runs, min %d max %d avg %d\n",p,mn,mx,s/NR}'; done
+fire: 20 runs, min 1006779 max 1119823 avg 1039319
+fire4: 20 runs, min 973594 max 1413978 avg 1063485
+\end{lstlisting}
+
+With four threads the result stays around one million although the expected value doubled:
+about three quarters of the additions are lost instead of about half. The loss gets bigger,
+because every added thread brings more chances for two loads of the same value to collide. The
+four-thread version also shows the shared memory more often: three of the four threads started
+with a non-zero counter in the second run.
+
+\textbf{Observations:}
+\begin{enumerate}
+  \item \textbf{The idea that stops the lost updates.} Make \code{counter++} a critical section
+  that only one thread at a time may execute, so that the load, the add and the store of one
+  thread can never be interleaved with those of another (mutual exclusion, for example a lock
+  around the three steps).
+\end{enumerate}
+
+\plainsection{Conclusions}
+
+The lab showed both sides of threads in one small program. Because the threads of a process
+share one memory, a value written by one thread is visible to the other at once, which thread 2
+proved by starting from 18\,252 instead of 0. The same sharing is the danger: \code{counter++}
+looks like one operation but is three, and when two threads interleave those steps, one of the
+additions is overwritten.
+
+The loss is large and unpredictable. Two threads kept only about half of their two million
+additions, four threads only about a quarter of four million, and the exact number changed with
+every run. Nothing in the program is wrong for a single thread; the error comes only from the
+interleaving, which is why the fix has to be mutual exclusion: the three steps of an update
+must run as one unit, with no other thread inside them at the same time.
+
+\end{document}
